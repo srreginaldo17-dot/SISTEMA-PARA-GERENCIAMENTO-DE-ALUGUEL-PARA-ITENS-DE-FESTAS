@@ -1,0 +1,86 @@
+-- =====================================================================
+-- REGINALDO DA SILVA RAMOS
+-- BANCO DE DADOS: db_festas | SGBD: PostgreSQL
+-- =====================================================================
+
+-- Exclui as tabelas na ordem de dependência para evitar erros
+DROP TABLE IF EXISTS fluxo_caixa;
+DROP TABLE IF EXISTS agendamento_itens;
+DROP TABLE IF EXISTS agendamentos;
+DROP TABLE IF EXISTS clientes;
+DROP TABLE IF EXISTS estoque;
+DROP TABLE IF EXISTS usuarios;
+
+-- Tabela de usuários do sistema
+CREATE TABLE usuarios (
+    id SERIAL PRIMARY KEY,
+    login VARCHAR(50) UNIQUE NOT NULL,
+    senha VARCHAR(50) NOT NULL,
+    perfil VARCHAR(20) NOT NULL CHECK (perfil IN ('administrador', 'convidado'))
+);
+
+-- Tabela de itens para aluguer
+CREATE TABLE estoque (
+    id SERIAL PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    quantidade INT NOT NULL,
+    preco NUMERIC(10, 2) NOT NULL
+);
+
+-- Tabela de clientes
+CREATE TABLE clientes (
+    id SERIAL PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    telefone VARCHAR(20),
+    email VARCHAR(100)
+);
+
+-- Tabela de agendamentos de eventos
+CREATE TABLE agendamentos (
+    id SERIAL PRIMARY KEY,
+    cliente_id INT NOT NULL REFERENCES clientes(id),
+    data_evento DATE NOT NULL,
+    descricao VARCHAR(255),
+    valor_total NUMERIC(10, 2) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'Agendado'
+);
+
+-- Tabela de ligação: quais itens pertencem a qual agendamento
+CREATE TABLE agendamento_itens (
+    id SERIAL PRIMARY KEY,
+    agendamento_id INT NOT NULL REFERENCES agendamentos(id) ON DELETE CASCADE,
+    item_id INT NOT NULL REFERENCES estoque(id),
+    quantidade INT NOT NULL,
+    preco_unitario NUMERIC(10, 2) NOT NULL
+);
+
+-- Tabela para controlo financeiro (RF-8)
+CREATE TABLE fluxo_caixa (
+    id SERIAL PRIMARY KEY,
+    data_transacao DATE NOT NULL DEFAULT CURRENT_DATE,
+    descricao VARCHAR(255) NOT NULL,
+    tipo VARCHAR(20) NOT NULL CHECK (tipo IN ('Receita', 'Despesa')),
+    valor NUMERIC(10, 2) NOT NULL,
+    metodo_pagamento VARCHAR(50)
+);
+
+-- =====================================================================
+-- INSERÇÃO DE DADOS DE EXEMPLO
+-- =====================================================================
+INSERT INTO usuarios (login, senha, perfil) VALUES
+('admin', 'admin123', 'administrador'),
+('convidado', 'guest123', 'convidado');
+
+INSERT INTO estoque (nome, quantidade, preco) VALUES
+('Mesa Redonda (10 lugares)', 15, 50.00),
+('Toalha de Mesa Branca', 30, 15.00),
+('Cadeira de Plástico', 100, 5.00),
+('Arranjo de Flores Artificiais', 20, 25.00);
+
+INSERT INTO clientes (nome, telefone, email) VALUES
+('Ana Paula Vieira', '(31) 98877-6655', 'ana.paula@email.com'),
+('Carlos Eduardo Souza', '(31) 99123-4567', 'carlos.souza@email.com');
+
+-- Exemplo de transação de despesa
+INSERT INTO fluxo_caixa (data_transacao, descricao, tipo, valor, metodo_pagamento) VALUES
+('2025-09-01', 'Compra de material de limpeza', 'Despesa', 75.50, 'Dinheiro');
