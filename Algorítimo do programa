@@ -1,0 +1,1213 @@
+// Importações necessárias para a interface gráfica (Swing), manipulação de dados e conexão com banco de dados.
+import javax.swing.*;
+import javax.swing.border.TitledBorder;
+import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableModel;
+import javax.swing.table.TableRowSorter;
+import java.awt.*;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.sql.*;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Vector;
+
+/**
+ * Classe principal que contém toda a lógica da aplicação desktop.
+ * Versão profissional com módulos funcionais de Clientes, Estoque, Agendamentos e Fluxo de Caixa.
+ *
+ * @author Reginaldo da Silva Ramos
+ * @version 6.0 - Implementação da Gestão de Utilizadores
+ */
+public class SistemaFestasApp {
+
+    // --- CLASSE PARA GERENCIAR A CONEXÃO E OPERAÇÕES COM O BANCO DE DADOS ---
+    static class DatabaseManager {
+        private static final String DB_URL = "jdbc:postgresql://localhost:5432/db_festas";
+        private static final String USER = "postgres";
+        // <-- MUITO IMPORTANTE: MUDE AQUI PARA A SENHA DO SEU BANCO DE DADOS POSTGRES -->
+        private static final String PASS = "123456";
+
+        public static Connection getConnection() throws SQLException {
+            return DriverManager.getConnection(DB_URL, USER, PASS);
+        }
+
+        public static Object[] autenticar(String login, String senha) {
+            String sql = "SELECT id, perfil FROM usuarios WHERE login = ? AND senha = ?";
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setString(1, login);
+                pstmt.setString(2, senha);
+                ResultSet rs = pstmt.executeQuery();
+                if (rs.next()) {
+                    return new Object[]{rs.getInt("id"), login, rs.getString("perfil")};
+                }
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha na autenticação.");
+            }
+            return null;
+        }
+
+        private static List<Vector<Object>> buscarDados(String sql, Object... params) {
+            List<Vector<Object>> resultados = new ArrayList<>();
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                for (int i = 0; i < params.length; i++) {
+                    pstmt.setObject(i + 1, params[i]);
+                }
+                ResultSet rs = pstmt.executeQuery();
+                ResultSetMetaData metaData = rs.getMetaData();
+                int columnCount = metaData.getColumnCount();
+                while (rs.next()) {
+                    Vector<Object> linha = new Vector<>();
+                    for (int i = 1; i <= columnCount; i++) linha.add(rs.getObject(i));
+                    resultados.add(linha);
+                }
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao buscar dados.");
+            }
+            return resultados;
+        }
+
+        public static List<Vector<Object>> getEstoque() { return buscarDados("SELECT id, nome, quantidade, preco FROM estoque ORDER BY nome"); }
+        public static List<Vector<Object>> getClientes() { return buscarDados("SELECT id, nome, telefone, email FROM clientes ORDER BY nome"); }
+        public static List<Vector<Object>> getUtilizadores() { return buscarDados("SELECT id, login, perfil FROM usuarios ORDER BY login"); }
+        public static List<Vector<Object>> getAgendamentos() {
+            String sql = "SELECT a.id, c.nome AS cliente, a.data_evento, a.descricao, a.valor_total, a.status " +
+                         "FROM agendamentos a JOIN clientes c ON a.cliente_id = c.id ORDER BY a.data_evento DESC, a.id DESC";
+            return buscarDados(sql);
+        }
+        public static List<Vector<Object>> getFluxoCaixa(Date dataInicio, Date dataFim) {
+            String sql = "SELECT id, data_transacao, descricao, tipo, valor, metodo_pagamento FROM fluxo_caixa WHERE data_transacao BETWEEN ? AND ? ORDER BY data_transacao DESC, id DESC";
+            return buscarDados(sql, new java.sql.Date(dataInicio.getTime()), new java.sql.Date(dataFim.getTime()));
+        }
+
+        public static boolean salvarCliente(String id, String nome, String telefone, String email) {
+            String sql = (id == null || id.isEmpty()) ?
+                "INSERT INTO clientes (nome, telefone, email) VALUES (?, ?, ?)" :
+                "UPDATE clientes SET nome = ?, telefone = ?, email = ? WHERE id = ?";
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setString(1, nome);
+                pstmt.setString(2, telefone);
+                pstmt.setString(3, email);
+                if (id != null && !id.isEmpty()) pstmt.setInt(4, Integer.parseInt(id));
+                return pstmt.executeUpdate() > 0;
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao salvar cliente.");
+                return false;
+            }
+        }
+
+        public static boolean excluirCliente(int id) {
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement("DELETE FROM clientes WHERE id = ?")) {
+                pstmt.setInt(1, id);
+                return pstmt.executeUpdate() > 0;
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao excluir cliente. Verifique se ele não possui agendamentos ativos.");
+                return false;
+            }
+        }
+
+        public static boolean salvarItemEstoque(String id, String nome, int qtd, BigDecimal preco) {
+            String sql = (id == null || id.isEmpty()) ?
+                "INSERT INTO estoque (nome, quantidade, preco) VALUES (?, ?, ?)" :
+                "UPDATE estoque SET nome = ?, quantidade = ?, preco = ? WHERE id = ?";
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setString(1, nome);
+                pstmt.setInt(2, qtd);
+                pstmt.setBigDecimal(3, preco);
+                if (id != null && !id.isEmpty()) pstmt.setInt(4, Integer.parseInt(id));
+                return pstmt.executeUpdate() > 0;
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao salvar item de estoque.");
+                return false;
+            }
+        }
+        
+        public static boolean excluirItemEstoque(int id) {
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement("DELETE FROM estoque WHERE id = ?")) {
+                pstmt.setInt(1, id);
+                return pstmt.executeUpdate() > 0;
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao excluir item. Verifique se ele não está em uso em algum agendamento.");
+                return false;
+            }
+        }
+
+        public static boolean salvarUtilizador(String id, String login, String senha, String perfil) {
+            boolean isInsert = (id == null || id.isEmpty());
+            // Para updates, a senha só é alterada se for fornecida.
+            String sql = isInsert ? "INSERT INTO usuarios (login, senha, perfil) VALUES (?, ?, ?)" :
+                (senha == null || senha.isEmpty() ? "UPDATE usuarios SET login = ?, perfil = ? WHERE id = ?" :
+                 "UPDATE usuarios SET login = ?, perfil = ?, senha = ? WHERE id = ?");
+
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setString(1, login);
+                if (isInsert) {
+                    pstmt.setString(2, senha);
+                    pstmt.setString(3, perfil);
+                } else {
+                    pstmt.setString(2, perfil);
+                    if (senha != null && !senha.isEmpty()) {
+                        pstmt.setString(3, senha);
+                        pstmt.setInt(4, Integer.parseInt(id));
+                    } else {
+                        pstmt.setInt(3, Integer.parseInt(id));
+                    }
+                }
+                return pstmt.executeUpdate() > 0;
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao salvar utilizador. O login já pode existir.");
+                return false;
+            }
+        }
+
+        public static int getNumeroDeAdmins() {
+            try (Connection conn = getConnection(); Statement stmt = conn.createStatement();
+                 ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM usuarios WHERE perfil = 'administrador'")) {
+                if (rs.next()) return rs.getInt(1);
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao contar administradores.");
+            }
+            return -1; // Retorna -1 em caso de erro
+        }
+
+        public static boolean excluirUtilizador(int id) {
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement("DELETE FROM usuarios WHERE id = ?")) {
+                pstmt.setInt(1, id);
+                return pstmt.executeUpdate() > 0;
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao excluir utilizador.");
+                return false;
+            }
+        }
+
+
+        public static int getQuantidadeAgendadaParaItemEmData(int itemId, Date data) {
+            String sql = "SELECT COALESCE(SUM(ai.quantidade), 0) FROM agendamento_itens ai " +
+                         "JOIN agendamentos a ON ai.agendamento_id = a.id " +
+                         "WHERE ai.item_id = ? AND a.data_evento = ?";
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setInt(1, itemId);
+                pstmt.setDate(2, new java.sql.Date(data.getTime()));
+                ResultSet rs = pstmt.executeQuery();
+                if (rs.next()) return rs.getInt(1);
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao verificar disponibilidade do item.");
+            }
+            return 0;
+        }
+
+        public static boolean salvarAgendamentoCompleto(int clienteId, Date data, String descricao, BigDecimal valorTotal, List<Vector<Object>> itens, String nomeCliente) {
+            Connection conn = null;
+            try {
+                conn = getConnection();
+                conn.setAutoCommit(false);
+
+                String sqlAgendamento = "INSERT INTO agendamentos (cliente_id, data_evento, descricao, valor_total, status) VALUES (?, ?, ?, ?, 'Agendado') RETURNING id";
+                int agendamentoId;
+                try (PreparedStatement pstmt = conn.prepareStatement(sqlAgendamento)) {
+                    pstmt.setInt(1, clienteId);
+                    pstmt.setDate(2, new java.sql.Date(data.getTime()));
+                    pstmt.setString(3, descricao);
+                    pstmt.setBigDecimal(4, valorTotal);
+                    ResultSet rs = pstmt.executeQuery();
+                    if (rs.next()) agendamentoId = rs.getInt(1);
+                    else throw new SQLException("Falha ao criar agendamento, ID não retornado.");
+                }
+
+                String sqlItens = "INSERT INTO agendamento_itens (agendamento_id, item_id, quantidade, preco_unitario) VALUES (?, ?, ?, ?)";
+                try (PreparedStatement pstmt = conn.prepareStatement(sqlItens)) {
+                    for (Vector<Object> item : itens) {
+                        pstmt.setInt(1, agendamentoId);
+                        pstmt.setInt(2, (int) item.get(0));
+                        pstmt.setInt(3, (int) item.get(3));
+                        pstmt.setBigDecimal(4, (BigDecimal) item.get(2));
+                        pstmt.addBatch();
+                    }
+                    pstmt.executeBatch();
+                }
+
+                String sqlCaixa = "INSERT INTO fluxo_caixa (data_transacao, descricao, tipo, valor, metodo_pagamento) VALUES (?, ?, 'Receita', ?, 'A Receber')";
+                try (PreparedStatement pstmt = conn.prepareStatement(sqlCaixa)) {
+                    pstmt.setDate(1, new java.sql.Date(data.getTime()));
+                    pstmt.setString(2, "Aluguer Evento #" + agendamentoId + " - " + nomeCliente);
+                    pstmt.setBigDecimal(3, valorTotal);
+                    pstmt.executeUpdate();
+                }
+
+                conn.commit();
+                JOptionPane.showMessageDialog(null, "Agendamento salvo com sucesso!", "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+                return true;
+
+            } catch (SQLException e) {
+                if (conn != null) try { conn.rollback(); } catch (SQLException ex) { ex.printStackTrace(); }
+                handleSQLException(e, "Falha ao salvar agendamento completo.");
+                return false;
+            } finally {
+                if (conn != null) try { conn.setAutoCommit(true); conn.close(); } catch (SQLException ex) { ex.printStackTrace(); }
+            }
+        }
+
+        public static boolean salvarTransacao(String id, Date data, String descricao, String tipo, BigDecimal valor, String metodo) {
+             String sql = (id == null || id.isEmpty()) ?
+                "INSERT INTO fluxo_caixa (data_transacao, descricao, tipo, valor, metodo_pagamento) VALUES (?, ?, ?, ?, ?)" :
+                "UPDATE fluxo_caixa SET data_transacao=?, descricao=?, tipo=?, valor=?, metodo_pagamento=? WHERE id=?";
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setDate(1, new java.sql.Date(data.getTime()));
+                pstmt.setString(2, descricao);
+                pstmt.setString(3, tipo);
+                pstmt.setBigDecimal(4, valor);
+                pstmt.setString(5, metodo);
+                if (id != null && !id.isEmpty()) pstmt.setInt(6, Integer.parseInt(id));
+                return pstmt.executeUpdate() > 0;
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao salvar transação.");
+                return false;
+            }
+        }
+        
+        public static boolean excluirTransacao(int id) {
+             try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement("DELETE FROM fluxo_caixa WHERE id = ?")) {
+                pstmt.setInt(1, id);
+                return pstmt.executeUpdate() > 0;
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao excluir transação.");
+                return false;
+            }
+        }
+
+        public static BigDecimal[] getResumoFinanceiro(Date dataInicio, Date dataFim) {
+            BigDecimal[] resumo = { BigDecimal.ZERO, BigDecimal.ZERO };
+            String sql = "SELECT tipo, SUM(valor) as total FROM fluxo_caixa WHERE data_transacao BETWEEN ? AND ? GROUP BY tipo";
+            try (Connection conn = getConnection(); PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setDate(1, new java.sql.Date(dataInicio.getTime()));
+                pstmt.setDate(2, new java.sql.Date(dataFim.getTime()));
+                ResultSet rs = pstmt.executeQuery();
+                while (rs.next()) {
+                    if ("Receita".equals(rs.getString("tipo"))) resumo[0] = rs.getBigDecimal("total");
+                    else if ("Despesa".equals(rs.getString("tipo"))) resumo[1] = rs.getBigDecimal("total");
+                }
+            } catch (SQLException e) {
+                handleSQLException(e, "Falha ao calcular resumo financeiro.");
+            }
+            return resumo;
+        }
+
+        private static void handleSQLException(SQLException e, String message) {
+            e.printStackTrace();
+            JOptionPane.showMessageDialog(null, message + "\nErro de Banco de Dados: " + e.getMessage(), "Erro", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    // --- TELA DE LOGIN ---
+    static class LoginFrame extends JFrame {
+        public LoginFrame() {
+            setTitle("Login - Sistema de Gestão");
+            setSize(380, 220);
+            setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            setLocationRelativeTo(null);
+            setResizable(false);
+            
+            JPanel panel = new JPanel(new GridBagLayout());
+            panel.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.insets = new Insets(5, 5, 5, 5);
+            gbc.fill = GridBagConstraints.HORIZONTAL;
+
+            JTextField userText = new JTextField(15);
+            JPasswordField passText = new JPasswordField(15);
+            JButton loginButton = new JButton("Login");
+            
+            getRootPane().setDefaultButton(loginButton);
+            loginButton.addActionListener(e -> attemptLogin(userText.getText(), new String(passText.getPassword())));
+
+            gbc.gridx = 0; gbc.gridy = 0; panel.add(new JLabel("Utilizador:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 0; panel.add(userText, gbc);
+            gbc.gridx = 0; gbc.gridy = 1; panel.add(new JLabel("Palavra-passe:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 1; panel.add(passText, gbc);
+            gbc.gridx = 1; gbc.gridy = 2; gbc.anchor = GridBagConstraints.EAST; panel.add(loginButton, gbc);
+            
+            add(panel);
+            setVisible(true);
+        }
+
+        private void attemptLogin(String user, String pass) {
+            Object[] dadosUtilizador = DatabaseManager.autenticar(user, pass);
+            if (dadosUtilizador != null) {
+                dispose();
+                SwingUtilities.invokeLater(() -> new MainFrame(dadosUtilizador).setVisible(true));
+            } else {
+                JOptionPane.showMessageDialog(this, "Utilizador ou palavra-passe inválidos.", "Falha no Login", JOptionPane.ERROR_MESSAGE);
+            }
+        }
+    }
+
+    // --- JANELA PRINCIPAL DA APLICAÇÃO ---
+    static class MainFrame extends JFrame {
+        private final Object[] utilizadorLogado;
+        private final String perfilUsuario;
+        private final CardLayout cardLayout = new CardLayout();
+        private final JPanel mainPanel = new JPanel(cardLayout);
+        private JLabel lblReceitas, lblDespesas, lblSaldo, lblValorTotalAgendamento;
+        private JComboBox<ItemComboBox> comboClientesAgendamento;
+        private DefaultTableModel tableModelFluxoCaixa, tableModelAgendamentos, tableModelItensPedido, tableModelClientes, tableModelEstoque, tableModelEstoqueDisponivel, tableModelUtilizadores;
+        private JTextField dataFiltroInicio, dataFiltroFim;
+        
+        public MainFrame(Object[] dadosUtilizador) {
+            this.utilizadorLogado = dadosUtilizador;
+            this.perfilUsuario = (String) dadosUtilizador[2];
+            setTitle("SISTEMA PARA GESTÃO DE ALUGUER DE ITENS PARA FESTAS - Perfil: " + perfilUsuario.toUpperCase());
+            setSize(1200, 800);
+            setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            setLocationRelativeTo(null);
+            createMenuBar();
+            createMainPanels();
+            add(mainPanel);
+        }
+
+        private void createMenuBar() {
+            JMenuBar menuBar = new JMenuBar();
+            JMenu menuArquivo = new JMenu("Ficheiro");
+            JMenuItem sairItem = new JMenuItem("Sair");
+            sairItem.addActionListener(e -> System.exit(0));
+            menuArquivo.add(sairItem);
+            menuBar.add(menuArquivo);
+
+            JMenu menuCadastros = new JMenu("Cadastros");
+            JMenuItem clientesItem = new JMenuItem("Clientes (RF-2)");
+            clientesItem.addActionListener(e -> {
+                atualizarTabelaClientes();
+                cardLayout.show(mainPanel, "CLIENTES");
+            });
+            JMenuItem estoqueItem = new JMenuItem("Estoque (RF-3)");
+            estoqueItem.addActionListener(e -> {
+                atualizarTabelaEstoque();
+                cardLayout.show(mainPanel, "ESTOQUE");
+            });
+            menuCadastros.add(clientesItem);
+            menuCadastros.add(estoqueItem);
+            menuBar.add(menuCadastros);
+
+            JMenu menuOperacoes = new JMenu("Operações");
+            JMenuItem agendamentosItem = new JMenuItem("Agendamentos (RF-5)");
+            agendamentosItem.addActionListener(e -> {
+                carregarCombosAgendamento();
+                atualizarTabelaAgendamentos();
+                cardLayout.show(mainPanel, "AGENDAMENTOS");
+            });
+            JMenuItem fluxoCaixaItem = new JMenuItem("Fluxo de Caixa (RF-8)");
+            fluxoCaixaItem.addActionListener(e -> {
+                // Define as datas padrão para o filtro ao abrir o painel
+                dataFiltroInicio.setText("01/01/2020");
+                dataFiltroFim.setText(new SimpleDateFormat("dd/MM/yyyy").format(new Date()));
+                atualizarTabelaFluxoCaixa();
+                cardLayout.show(mainPanel, "FLUXOCAIXA");
+            });
+            menuOperacoes.add(agendamentosItem);
+            menuOperacoes.add(fluxoCaixaItem);
+            menuBar.add(menuOperacoes);
+            
+            if ("administrador".equals(perfilUsuario)) {
+                JMenu menuAdmin = new JMenu("Administração");
+                JMenuItem usuariosItem = new JMenuItem("Gerir Utilizadores (RF-6)");
+                usuariosItem.addActionListener(e -> {
+                    atualizarTabelaUtilizadores();
+                    cardLayout.show(mainPanel, "UTILIZADORES");
+                });
+                menuAdmin.add(usuariosItem);
+                menuBar.add(menuAdmin);
+            }
+            
+            setJMenuBar(menuBar);
+        }
+
+        private void createMainPanels() {
+            mainPanel.add(new JLabel("Bem-vindo! Selecione uma opção no menu.", SwingConstants.CENTER), "BEMVINDO");
+            mainPanel.add(createClientesPanel(), "CLIENTES");
+            mainPanel.add(createEstoquePanel(), "ESTOQUE");
+            mainPanel.add(createUtilizadoresPanel(), "UTILIZADORES");
+            mainPanel.add(createAgendamentosPanel(), "AGENDAMENTOS");
+            mainPanel.add(createFluxoCaixaPanel(), "FLUXOCAIXA");
+            cardLayout.show(mainPanel, "BEMVINDO");
+        }
+
+        private JPanel createClientesPanel() {
+            JPanel panel = new JPanel(new BorderLayout(10, 10));
+            panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+            panel.add(new JLabel("Gestão de Clientes", SwingConstants.CENTER), BorderLayout.NORTH);
+
+            tableModelClientes = new DefaultTableModel(new String[]{"ID", "Nome", "Telefone", "Email"}, 0) {
+                @Override public boolean isCellEditable(int row, int column) { return false; }
+            };
+            JTable table = new JTable(tableModelClientes);
+            panel.add(new JScrollPane(table), BorderLayout.CENTER);
+
+            JPanel formPanel = createFormPanelClientes(table);
+            panel.add(formPanel, BorderLayout.SOUTH);
+
+            return panel;
+        }
+
+        private JPanel createFormPanelClientes(JTable table) {
+            JPanel formPanel = new JPanel(new GridBagLayout());
+            formPanel.setBorder(new TitledBorder("Adicionar / Editar Cliente"));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.insets = new Insets(5, 5, 5, 5);
+            gbc.anchor = GridBagConstraints.WEST;
+
+            JTextField idField = new JTextField(5); idField.setEditable(false);
+            JTextField nomeField = new JTextField(30);
+            JTextField telField = new JTextField(15);
+            JTextField emailField = new JTextField(30);
+
+            gbc.gridx = 0; gbc.gridy = 0; formPanel.add(new JLabel("ID:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 0; formPanel.add(idField, gbc);
+            gbc.gridx = 0; gbc.gridy = 1; formPanel.add(new JLabel("Nome:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 1; gbc.gridwidth = 3; formPanel.add(nomeField, gbc);
+            gbc.gridwidth = 1;
+            gbc.gridx = 0; gbc.gridy = 2; formPanel.add(new JLabel("Telefone:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 2; formPanel.add(telField, gbc);
+            gbc.gridx = 0; gbc.gridy = 3; formPanel.add(new JLabel("Email:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 3; gbc.gridwidth = 3; formPanel.add(emailField, gbc);
+
+            JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            JButton btnNovo = new JButton("Novo");
+            JButton btnSalvar = new JButton("Salvar");
+            JButton btnExcluir = new JButton("Excluir");
+            buttonPanel.add(btnNovo); buttonPanel.add(btnSalvar); buttonPanel.add(btnExcluir);
+            gbc.gridx = 0; gbc.gridy = 4; gbc.gridwidth = 4; gbc.anchor = GridBagConstraints.EAST; formPanel.add(buttonPanel, gbc);
+
+            table.getSelectionModel().addListSelectionListener(e -> {
+                int row = table.getSelectedRow();
+                if (row != -1) {
+                    idField.setText(table.getValueAt(row, 0).toString());
+                    nomeField.setText(table.getValueAt(row, 1).toString());
+                    telField.setText(table.getValueAt(row, 2) != null ? table.getValueAt(row, 2).toString() : "");
+                    emailField.setText(table.getValueAt(row, 3) != null ? table.getValueAt(row, 3).toString() : "");
+                }
+            });
+
+            btnNovo.addActionListener(e -> {
+                idField.setText(""); nomeField.setText(""); telField.setText(""); emailField.setText("");
+                table.clearSelection(); nomeField.requestFocus();
+            });
+
+            btnSalvar.addActionListener(e -> {
+                if (DatabaseManager.salvarCliente(idField.getText(), nomeField.getText(), telField.getText(), emailField.getText())) {
+                    atualizarTabelaClientes();
+                    btnNovo.doClick();
+                    JOptionPane.showMessageDialog(this, "Cliente salvo com sucesso!");
+                }
+            });
+
+            btnExcluir.addActionListener(e -> {
+                int row = table.getSelectedRow();
+                if (row != -1 && JOptionPane.showConfirmDialog(this, "Confirma a exclusão deste cliente?", "Excluir", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+                    int id = (int) table.getValueAt(row, 0);
+                    if (DatabaseManager.excluirCliente(id)) {
+                        atualizarTabelaClientes();
+                        btnNovo.doClick();
+                        JOptionPane.showMessageDialog(this, "Cliente excluído com sucesso!");
+                    }
+                }
+            });
+
+            return formPanel;
+        }
+
+        private JPanel createEstoquePanel() {
+            JPanel panel = new JPanel(new BorderLayout(10, 10));
+            panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+            panel.add(new JLabel("Gestão de Itens de Estoque", SwingConstants.CENTER), BorderLayout.NORTH);
+
+            tableModelEstoque = new DefaultTableModel(new String[]{"ID", "Nome", "Quantidade", "Preço (R$)"}, 0) {
+                @Override public boolean isCellEditable(int row, int column) { return false; }
+            };
+            JTable table = new JTable(tableModelEstoque);
+            panel.add(new JScrollPane(table), BorderLayout.CENTER);
+
+            JPanel formPanel = createFormPanelEstoque(table);
+            panel.add(formPanel, BorderLayout.SOUTH);
+
+            return panel;
+        }
+
+        private JPanel createFormPanelEstoque(JTable table) {
+            JPanel formPanel = new JPanel(new GridBagLayout());
+            formPanel.setBorder(new TitledBorder("Adicionar / Editar Item"));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.insets = new Insets(5, 5, 5, 5);
+            gbc.anchor = GridBagConstraints.WEST;
+
+            JTextField idField = new JTextField(5); idField.setEditable(false);
+            JTextField nomeField = new JTextField(30);
+            JTextField qtdField = new JTextField(10);
+            JTextField precoField = new JTextField(10);
+
+            boolean isAdmin = "administrador".equals(perfilUsuario);
+            precoField.setEditable(isAdmin);
+            precoField.setBackground(isAdmin ? Color.WHITE : getBackground());
+
+            gbc.gridx = 0; gbc.gridy = 0; formPanel.add(new JLabel("ID:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 0; formPanel.add(idField, gbc);
+            gbc.gridx = 0; gbc.gridy = 1; formPanel.add(new JLabel("Nome:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 1; gbc.gridwidth = 3; formPanel.add(nomeField, gbc);
+            gbc.gridwidth = 1;
+            gbc.gridx = 0; gbc.gridy = 2; formPanel.add(new JLabel("Quantidade:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 2; formPanel.add(qtdField, gbc);
+            gbc.gridx = 2; gbc.gridy = 2; formPanel.add(new JLabel("Preço (R$):"), gbc);
+            gbc.gridx = 3; gbc.gridy = 2; formPanel.add(precoField, gbc);
+
+            JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            JButton btnNovo = new JButton("Novo");
+            JButton btnSalvar = new JButton("Salvar");
+            JButton btnExcluir = new JButton("Excluir");
+            buttonPanel.add(btnNovo); buttonPanel.add(btnSalvar); buttonPanel.add(btnExcluir);
+            gbc.gridx = 0; gbc.gridy = 3; gbc.gridwidth = 4; gbc.anchor = GridBagConstraints.EAST; formPanel.add(buttonPanel, gbc);
+
+            table.getSelectionModel().addListSelectionListener(e -> {
+                int row = table.getSelectedRow();
+                if (row != -1) {
+                    idField.setText(table.getValueAt(row, 0).toString());
+                    nomeField.setText(table.getValueAt(row, 1).toString());
+                    qtdField.setText(table.getValueAt(row, 2).toString());
+                    precoField.setText(table.getValueAt(row, 3).toString());
+                }
+            });
+
+            btnNovo.addActionListener(e -> {
+                idField.setText(""); nomeField.setText(""); qtdField.setText(""); precoField.setText("");
+                table.clearSelection(); nomeField.requestFocus();
+            });
+
+            btnSalvar.addActionListener(e -> {
+                try {
+                    BigDecimal preco = new BigDecimal(precoField.getText().replace(",", "."));
+                    int qtd = Integer.parseInt(qtdField.getText());
+                    if (DatabaseManager.salvarItemEstoque(idField.getText(), nomeField.getText(), qtd, preco)) {
+                        atualizarTabelaEstoque();
+                        btnNovo.doClick();
+                        JOptionPane.showMessageDialog(this, "Item salvo com sucesso!");
+                    }
+                } catch (NumberFormatException ex) {
+                    JOptionPane.showMessageDialog(this, "Valores numéricos inválidos para quantidade ou preço.", "Erro de Formato", JOptionPane.ERROR_MESSAGE);
+                }
+            });
+
+            btnExcluir.addActionListener(e -> {
+                int row = table.getSelectedRow();
+                if (row != -1 && JOptionPane.showConfirmDialog(this, "Confirma a exclusão deste item?", "Excluir", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+                    int id = (int) table.getValueAt(row, 0);
+                    if (DatabaseManager.excluirItemEstoque(id)) {
+                        atualizarTabelaEstoque();
+                        btnNovo.doClick();
+                        JOptionPane.showMessageDialog(this, "Item excluído com sucesso!");
+                    }
+                }
+            });
+
+            return formPanel;
+        }
+
+        private JPanel createUtilizadoresPanel() {
+            JPanel panel = new JPanel(new BorderLayout(10, 10));
+            panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+            panel.add(new JLabel("Gestão de Utilizadores do Sistema", SwingConstants.CENTER), BorderLayout.NORTH);
+
+            tableModelUtilizadores = new DefaultTableModel(new String[]{"ID", "Login", "Perfil"}, 0) {
+                @Override public boolean isCellEditable(int row, int column) { return false; }
+            };
+            JTable table = new JTable(tableModelUtilizadores);
+            panel.add(new JScrollPane(table), BorderLayout.CENTER);
+
+            JPanel formPanel = createFormPanelUtilizadores(table);
+            panel.add(formPanel, BorderLayout.SOUTH);
+
+            return panel;
+        }
+
+        private JPanel createFormPanelUtilizadores(JTable table) {
+            JPanel formPanel = new JPanel(new GridBagLayout());
+            formPanel.setBorder(new TitledBorder("Adicionar / Editar Utilizador"));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.insets = new Insets(5, 5, 5, 5);
+            gbc.anchor = GridBagConstraints.WEST;
+
+            JTextField idField = new JTextField(5); idField.setEditable(false);
+            JTextField loginField = new JTextField(20);
+            JPasswordField senhaField = new JPasswordField(20);
+            JComboBox<String> perfilCombo = new JComboBox<>(new String[]{"administrador", "convidado"});
+
+            gbc.gridx = 0; gbc.gridy = 0; formPanel.add(new JLabel("ID:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 0; formPanel.add(idField, gbc);
+            gbc.gridx = 0; gbc.gridy = 1; formPanel.add(new JLabel("Login:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 1; formPanel.add(loginField, gbc);
+            gbc.gridx = 2; gbc.gridy = 1; formPanel.add(new JLabel("Perfil:"), gbc);
+            gbc.gridx = 3; gbc.gridy = 1; formPanel.add(perfilCombo, gbc);
+            gbc.gridx = 0; gbc.gridy = 2; formPanel.add(new JLabel("Nova Palavra-passe:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 2; gbc.gridwidth = 3; formPanel.add(senhaField, gbc);
+            senhaField.setToolTipText("Deixe em branco para não alterar a palavra-passe existente");
+
+            JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            JButton btnNovo = new JButton("Novo");
+            JButton btnSalvar = new JButton("Salvar");
+            JButton btnExcluir = new JButton("Excluir");
+            buttonPanel.add(btnNovo); buttonPanel.add(btnSalvar); buttonPanel.add(btnExcluir);
+            gbc.gridx = 0; gbc.gridy = 3; gbc.gridwidth = 4; gbc.anchor = GridBagConstraints.EAST; formPanel.add(buttonPanel, gbc);
+
+            table.getSelectionModel().addListSelectionListener(e -> {
+                int row = table.getSelectedRow();
+                if (row != -1) {
+                    idField.setText(table.getValueAt(row, 0).toString());
+                    loginField.setText(table.getValueAt(row, 1).toString());
+                    perfilCombo.setSelectedItem(table.getValueAt(row, 2).toString());
+                    senhaField.setText(""); // Limpa o campo da palavra-passe por segurança
+                }
+            });
+
+            btnNovo.addActionListener(e -> {
+                idField.setText(""); loginField.setText(""); senhaField.setText("");
+                table.clearSelection(); loginField.requestFocus();
+            });
+
+            btnSalvar.addActionListener(e -> {
+                String id = idField.getText();
+                String login = loginField.getText();
+                String senha = new String(senhaField.getPassword());
+                String perfil = (String) perfilCombo.getSelectedItem();
+
+                if (login.isEmpty() || (id.isEmpty() && senha.isEmpty())) {
+                    JOptionPane.showMessageDialog(this, "Login e Palavra-passe são obrigatórios para novos utilizadores.", "Validação", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+
+                if (DatabaseManager.salvarUtilizador(id, login, senha, perfil)) {
+                    atualizarTabelaUtilizadores();
+                    btnNovo.doClick();
+                    JOptionPane.showMessageDialog(this, "Utilizador salvo com sucesso!");
+                }
+            });
+
+            btnExcluir.addActionListener(e -> {
+                int row = table.getSelectedRow();
+                if (row == -1) return;
+                
+                int idParaExcluir = (int) table.getValueAt(row, 0);
+                String perfilParaExcluir = (String) table.getValueAt(row, 2);
+
+                if (idParaExcluir == (int)utilizadorLogado[0]) {
+                    JOptionPane.showMessageDialog(this, "Não pode excluir o utilizador atualmente logado.", "Ação Inválida", JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
+
+                if ("administrador".equals(perfilParaExcluir) && DatabaseManager.getNumeroDeAdmins() <= 1) {
+                    JOptionPane.showMessageDialog(this, "Não pode excluir o último administrador do sistema.", "Ação Inválida", JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
+                
+                if (JOptionPane.showConfirmDialog(this, "Confirma a exclusão deste utilizador?", "Excluir", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+                    if (DatabaseManager.excluirUtilizador(idParaExcluir)) {
+                        atualizarTabelaUtilizadores();
+                        btnNovo.doClick();
+                        JOptionPane.showMessageDialog(this, "Utilizador excluído com sucesso!");
+                    }
+                }
+            });
+
+            return formPanel;
+        }
+
+
+        private JPanel createAgendamentosPanel() {
+            JPanel painelPrincipal = new JPanel(new BorderLayout(10, 10));
+            painelPrincipal.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+
+            // ----- PAINEL DE CRIAÇÃO DE AGENDAMENTO (TOPO) -----
+            JPanel painelFormulario = new JPanel(new GridBagLayout());
+            painelFormulario.setBorder(new TitledBorder("Novo Agendamento"));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.insets = new Insets(5, 5, 5, 5);
+            gbc.anchor = GridBagConstraints.WEST;
+
+            comboClientesAgendamento = new JComboBox<>();
+            JTextField dataField = new JTextField(10);
+            dataField.setToolTipText("dd/MM/yyyy");
+            dataField.setText(new SimpleDateFormat("dd/MM/yyyy").format(new Date())); // Data de hoje como padrão
+            JTextArea descArea = new JTextArea(3, 20);
+            JButton btnSalvarAgendamento = new JButton("Salvar Agendamento");
+
+            gbc.gridx = 0; gbc.gridy = 0; painelFormulario.add(new JLabel("Cliente:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 0; gbc.fill = GridBagConstraints.HORIZONTAL; painelFormulario.add(comboClientesAgendamento, gbc);
+            gbc.gridx = 2; gbc.gridy = 0; gbc.fill = GridBagConstraints.NONE; painelFormulario.add(new JLabel("Data (dd/MM/yyyy):"), gbc);
+            gbc.gridx = 3; gbc.gridy = 0; painelFormulario.add(dataField, gbc);
+            gbc.gridx = 0; gbc.gridy = 1; painelFormulario.add(new JLabel("Descrição:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 1; gbc.gridwidth = 3; gbc.fill = GridBagConstraints.HORIZONTAL; painelFormulario.add(new JScrollPane(descArea), gbc);
+
+            // ----- PAINEL DE ITENS (MEIO) -----
+            JSplitPane splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT);
+            splitPane.setResizeWeight(0.5);
+
+            // Painel Esquerdo: Estoque Disponível
+            JPanel painelEstoque = new JPanel(new BorderLayout(5, 5));
+            painelEstoque.setBorder(new TitledBorder("Estoque Disponível"));
+            tableModelEstoqueDisponivel = new DefaultTableModel(new String[]{"ID", "Nome", "Disponível", "Preço"}, 0) {
+                @Override public boolean isCellEditable(int row, int column) { return false; }
+            };
+            JTable tabelaEstoqueDisp = new JTable(tableModelEstoqueDisponivel);
+            painelEstoque.add(new JScrollPane(tabelaEstoqueDisp), BorderLayout.CENTER);
+
+            JPanel painelAcoesEstoque = new JPanel(new FlowLayout(FlowLayout.CENTER));
+            JSpinner spinnerQtd = new JSpinner(new SpinnerNumberModel(1, 1, 100, 1));
+            JButton btnAdicionarItem = new JButton("Adicionar >>");
+            painelAcoesEstoque.add(new JLabel("Qtd:"));
+            painelAcoesEstoque.add(spinnerQtd);
+            painelAcoesEstoque.add(btnAdicionarItem);
+            painelEstoque.add(painelAcoesEstoque, BorderLayout.SOUTH);
+            
+            // Painel Direito: Itens do Pedido
+            JPanel painelPedido = new JPanel(new BorderLayout(5, 5));
+            painelPedido.setBorder(new TitledBorder("Itens do Pedido"));
+            tableModelItensPedido = new DefaultTableModel(new String[]{"ID", "Nome", "Preço Unit.", "Qtd", "Subtotal"}, 0) {
+                 @Override public boolean isCellEditable(int row, int column) { return false; }
+            };
+            JTable tabelaItensPedido = new JTable(tableModelItensPedido);
+            painelPedido.add(new JScrollPane(tabelaItensPedido), BorderLayout.CENTER);
+            
+            JPanel painelAcoesPedido = new JPanel(new BorderLayout());
+            JButton btnRemoverItem = new JButton("<< Remover Item");
+            lblValorTotalAgendamento = new JLabel("Valor Total: R$ 0.00");
+            lblValorTotalAgendamento.setFont(new Font("SansSerif", Font.BOLD, 16));
+            painelAcoesPedido.add(btnRemoverItem, BorderLayout.WEST);
+            painelAcoesPedido.add(lblValorTotalAgendamento, BorderLayout.EAST);
+            painelPedido.add(painelAcoesPedido, BorderLayout.SOUTH);
+
+            splitPane.setLeftComponent(painelEstoque);
+            splitPane.setRightComponent(painelPedido);
+            
+            gbc.gridx = 0; gbc.gridy = 2; gbc.gridwidth = 4; gbc.fill = GridBagConstraints.BOTH; gbc.weightx = 1.0; gbc.weighty = 1.0;
+            painelFormulario.add(splitPane, gbc);
+            gbc.gridx = 3; gbc.gridy = 3; gbc.fill = GridBagConstraints.NONE; gbc.weighty = 0; gbc.anchor = GridBagConstraints.EAST;
+            painelFormulario.add(btnSalvarAgendamento, gbc);
+
+            painelPrincipal.add(painelFormulario, BorderLayout.NORTH);
+
+            // TABELA DE AGENDAMENTOS EXISTENTES (CENTRO)
+            tableModelAgendamentos = new DefaultTableModel(new String[]{"ID", "Cliente", "Data Evento", "Descrição", "Valor Total", "Status"}, 0) {
+                 @Override public boolean isCellEditable(int row, int column) { return false; }
+            };
+            JTable tabelaAgendamentos = new JTable(tableModelAgendamentos);
+            painelPrincipal.add(new JScrollPane(tabelaAgendamentos), BorderLayout.CENTER);
+            
+            // --- LÓGICA DO PAINEL DE AGENDAMENTOS ---
+
+            // Atualiza o estoque disponível quando a data muda
+            dataField.addActionListener(e -> atualizarEstoqueDisponivel(dataField.getText()));
+            
+            // Carrega o estoque inicial quando o painel é exibido
+            painelPrincipal.addComponentListener(new java.awt.event.ComponentAdapter() {
+                public void componentShown(java.awt.event.ComponentEvent evt) {
+                    atualizarEstoqueDisponivel(dataField.getText());
+                }
+            });
+
+            btnAdicionarItem.addActionListener(e -> {
+                int selectedRow = tabelaEstoqueDisp.getSelectedRow();
+                if (selectedRow == -1) return;
+
+                int id = (int) tabelaEstoqueDisp.getValueAt(selectedRow, 0);
+                String nome = (String) tabelaEstoqueDisp.getValueAt(selectedRow, 1);
+                int disponivel = (int) tabelaEstoqueDisp.getValueAt(selectedRow, 2);
+                BigDecimal preco = (BigDecimal) tabelaEstoqueDisp.getValueAt(selectedRow, 3);
+                int qtdDesejada = (int) spinnerQtd.getValue();
+
+                if (qtdDesejada > disponivel) {
+                    JOptionPane.showMessageDialog(this, "Quantidade desejada (" + qtdDesejada + ") é maior que a disponível (" + disponivel + ").", "Estoque Insuficiente", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+
+                boolean itemJaExiste = false;
+                for (int i = 0; i < tableModelItensPedido.getRowCount(); i++) {
+                    if (id == (int) tableModelItensPedido.getValueAt(i, 0)) {
+                        int qtdAtual = (int) tableModelItensPedido.getValueAt(i, 3);
+                        tableModelItensPedido.setValueAt(qtdAtual + qtdDesejada, i, 3);
+                        itemJaExiste = true;
+                        break;
+                    }
+                }
+                if (!itemJaExiste) {
+                    Vector<Object> novaLinha = new Vector<>();
+                    novaLinha.add(id);
+                    novaLinha.add(nome);
+                    novaLinha.add(preco);
+                    novaLinha.add(qtdDesejada);
+                    tableModelItensPedido.addRow(novaLinha);
+                }
+                calcularTotalAgendamento();
+                atualizarEstoqueDisponivel(dataField.getText());
+            });
+
+            btnRemoverItem.addActionListener(e -> {
+                int selectedRow = tabelaItensPedido.getSelectedRow();
+                if (selectedRow != -1) {
+                    tableModelItensPedido.removeRow(selectedRow);
+                    calcularTotalAgendamento();
+                    atualizarEstoqueDisponivel(dataField.getText());
+                }
+            });
+
+            btnSalvarAgendamento.addActionListener(e -> {
+                ItemComboBox clienteSelecionado = (ItemComboBox) comboClientesAgendamento.getSelectedItem();
+                Date data;
+                try {
+                    data = new SimpleDateFormat("dd/MM/yyyy").parse(dataField.getText());
+                } catch (ParseException ex) {
+                    JOptionPane.showMessageDialog(this, "Formato de data inválido. Use dd/MM/yyyy.", "Erro de Formato", JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
+
+                if (clienteSelecionado == null) {
+                    JOptionPane.showMessageDialog(this, "Selecione um cliente.", "Validação", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+                if (tableModelItensPedido.getRowCount() == 0) {
+                    JOptionPane.showMessageDialog(this, "Adicione pelo menos um item ao pedido.", "Validação", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+
+                List<Vector<Object>> itensDoPedido = new ArrayList<>();
+                for (int i = 0; i < tableModelItensPedido.getRowCount(); i++) {
+                    itensDoPedido.add(tableModelItensPedido.getDataVector().elementAt(i));
+                }
+
+                BigDecimal valorTotal = calcularTotalAgendamento();
+                
+                if (DatabaseManager.salvarAgendamentoCompleto(clienteSelecionado.getId(), data, descArea.getText(), valorTotal, itensDoPedido, clienteSelecionado.toString())) {
+                    atualizarTabelaAgendamentos();
+                    dataField.setText(new SimpleDateFormat("dd/MM/yyyy").format(new Date()));
+                    descArea.setText("");
+                    tableModelItensPedido.setRowCount(0);
+                    calcularTotalAgendamento();
+                }
+            });
+
+            return painelPrincipal;
+        }
+        
+        private void atualizarEstoqueDisponivel(String dataStr) {
+            tableModelEstoqueDisponivel.setRowCount(0);
+            Date data;
+            try {
+                data = new SimpleDateFormat("dd/MM/yyyy").parse(dataStr);
+            } catch (ParseException e) {
+                DatabaseManager.getEstoque().forEach(item -> tableModelEstoqueDisponivel.addRow(new Object[]{item.get(0), item.get(1), item.get(2), item.get(3)}));
+                return;
+            }
+
+            List<Vector<Object>> estoqueTotal = DatabaseManager.getEstoque();
+            for (Vector<Object> item : estoqueTotal) {
+                int id = (int) item.get(0);
+                int qtdTotal = (int) item.get(2);
+                int qtdAgendada = DatabaseManager.getQuantidadeAgendadaParaItemEmData(id, data);
+                
+                for(int i = 0; i < tableModelItensPedido.getRowCount(); i++){
+                    if(id == (int)tableModelItensPedido.getValueAt(i, 0)){
+                        qtdAgendada += (int)tableModelItensPedido.getValueAt(i, 3);
+                    }
+                }
+
+                int disponivel = qtdTotal - qtdAgendada;
+                if (disponivel > 0) {
+                    tableModelEstoqueDisponivel.addRow(new Object[]{id, item.get(1), disponivel, item.get(3)});
+                }
+            }
+        }
+
+        private BigDecimal calcularTotalAgendamento() {
+            BigDecimal total = BigDecimal.ZERO;
+            for (int i = 0; i < tableModelItensPedido.getRowCount(); i++) {
+                BigDecimal preco = (BigDecimal) tableModelItensPedido.getValueAt(i, 2);
+                int qtd = (int) tableModelItensPedido.getValueAt(i, 3);
+                BigDecimal subtotal = preco.multiply(new BigDecimal(qtd));
+                tableModelItensPedido.setValueAt(subtotal, i, 4);
+                total = total.add(subtotal);
+            }
+            lblValorTotalAgendamento.setText(String.format("Valor Total: R$ %.2f", total));
+            return total;
+        }
+
+        private JPanel createFluxoCaixaPanel() {
+            JPanel panel = new JPanel(new BorderLayout(10, 10));
+            panel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+
+            // PAINEL DE FILTRO E RELATÓRIO (TOPO)
+            JPanel painelTopo = new JPanel(new FlowLayout(FlowLayout.LEFT));
+            painelTopo.setBorder(new TitledBorder("Filtro e Relatórios"));
+            dataFiltroInicio = new JTextField(10);
+            dataFiltroFim = new JTextField(10);
+            dataFiltroInicio.setToolTipText("dd/MM/yyyy");
+            dataFiltroFim.setToolTipText("dd/MM/yyyy");
+            JButton btnFiltrar = new JButton("Filtrar");
+            JButton btnGerarRelatorioCSV = new JButton("Gerar Relatório (CSV)");
+            // O botão PDF foi removido conforme solicitado
+            painelTopo.add(new JLabel("De:"));
+            painelTopo.add(dataFiltroInicio);
+            painelTopo.add(new JLabel("Até:"));
+            painelTopo.add(dataFiltroFim);
+            painelTopo.add(btnFiltrar);
+            painelTopo.add(btnGerarRelatorioCSV);
+            panel.add(painelTopo, BorderLayout.NORTH);
+
+            // SPLIT PANE PARA TABELA E FORMULÁRIO/RESUMO
+            JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT);
+            splitPane.setResizeWeight(0.7);
+
+            tableModelFluxoCaixa = new DefaultTableModel(new String[]{"ID", "Data", "Descrição", "Tipo", "Valor", "Método"}, 0) {
+                 @Override public boolean isCellEditable(int row, int column) { return false; }
+            };
+            JTable table = new JTable(tableModelFluxoCaixa);
+            splitPane.setTopComponent(new JScrollPane(table));
+
+            JPanel southPanel = new JPanel(new BorderLayout());
+            southPanel.add(createFormPanelFluxoCaixa(table), BorderLayout.CENTER);
+            
+            JPanel resumoPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            resumoPanel.setBorder(new TitledBorder("Resumo Financeiro do Período Filtrado"));
+            lblReceitas = new JLabel("Receitas: R$ 0.00");
+            lblDespesas = new JLabel("Despesas: R$ 0.00");
+            lblSaldo = new JLabel("Saldo: R$ 0.00");
+            lblSaldo.setFont(new Font("SansSerif", Font.BOLD, 14));
+            resumoPanel.add(lblReceitas);
+            resumoPanel.add(Box.createHorizontalStrut(20));
+            resumoPanel.add(lblDespesas);
+            resumoPanel.add(Box.createHorizontalStrut(20));
+            resumoPanel.add(lblSaldo);
+            southPanel.add(resumoPanel, BorderLayout.SOUTH);
+            
+            splitPane.setBottomComponent(southPanel);
+            panel.add(splitPane, BorderLayout.CENTER);
+
+            // --- LÓGICA DO PAINEL DE FLUXO DE CAIXA ---
+            btnFiltrar.addActionListener(e -> atualizarTabelaFluxoCaixa());
+            btnGerarRelatorioCSV.addActionListener(e -> exportarFluxoCaixaParaCSV());
+
+            return panel;
+        }
+
+        private void exportarFluxoCaixaParaCSV() {
+            JFileChooser fileChooser = new JFileChooser();
+            fileChooser.setDialogTitle("Salvar Relatório CSV");
+            fileChooser.setFileFilter(new FileNameExtensionFilter("Ficheiros CSV", "csv"));
+            fileChooser.setSelectedFile(new File("relatorio_fluxo_caixa.csv"));
+
+            if (fileChooser.showSaveDialog(this) == JFileChooser.APPROVE_OPTION) {
+                File fileToSave = fileChooser.getSelectedFile();
+                try (FileWriter fw = new FileWriter(fileToSave)) {
+                    // Escreve o cabeçalho
+                    for (int i = 0; i < tableModelFluxoCaixa.getColumnCount(); i++) {
+                        fw.write(tableModelFluxoCaixa.getColumnName(i) + (i == tableModelFluxoCaixa.getColumnCount() - 1 ? "" : ","));
+                    }
+                    fw.write("\n");
+
+                    // Escreve os dados
+                    for (int i = 0; i < tableModelFluxoCaixa.getRowCount(); i++) {
+                        for (int j = 0; j < tableModelFluxoCaixa.getColumnCount(); j++) {
+                            fw.write(tableModelFluxoCaixa.getValueAt(i, j).toString() + (j == tableModelFluxoCaixa.getColumnCount() - 1 ? "" : ","));
+                        }
+                        fw.write("\n");
+                    }
+                    JOptionPane.showMessageDialog(this, "Relatório exportado com sucesso para:\n" + fileToSave.getAbsolutePath(), "Sucesso", JOptionPane.INFORMATION_MESSAGE);
+                } catch (IOException e) {
+                    handleException(e, "Ocorreu um erro ao salvar o ficheiro do relatório.");
+                }
+            }
+        }
+
+        private JPanel createFormPanelFluxoCaixa(JTable table) {
+            JPanel formPanel = new JPanel(new GridBagLayout());
+            formPanel.setBorder(new TitledBorder("Adicionar / Editar Transação"));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.insets = new Insets(5, 5, 5, 5);
+            gbc.anchor = GridBagConstraints.WEST;
+
+            JTextField idField = new JTextField(5); idField.setEditable(false);
+            JTextField dataField = new JTextField(10); dataField.setToolTipText("dd/MM/yyyy");
+            JTextField descField = new JTextField(30);
+            JComboBox<String> tipoCombo = new JComboBox<>(new String[]{"Receita", "Despesa"});
+            JTextField valorField = new JTextField(10);
+            JComboBox<String> metodoCombo = new JComboBox<>(new String[]{"Dinheiro", "Cartão de Crédito", "Cartão de Débito", "Transferência", "A Receber"});
+
+            gbc.gridx = 0; gbc.gridy = 0; formPanel.add(new JLabel("ID:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 0; formPanel.add(idField, gbc);
+            gbc.gridx = 2; gbc.gridy = 0; formPanel.add(new JLabel("Data (dd/MM/yyyy):"), gbc);
+            gbc.gridx = 3; gbc.gridy = 0; formPanel.add(dataField, gbc);
+            gbc.gridx = 0; gbc.gridy = 1; formPanel.add(new JLabel("Descrição:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 1; gbc.gridwidth = 3; gbc.fill = GridBagConstraints.HORIZONTAL; formPanel.add(descField, gbc);
+            gbc.gridwidth = 1; gbc.fill = GridBagConstraints.NONE;
+            gbc.gridx = 0; gbc.gridy = 2; formPanel.add(new JLabel("Tipo:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 2; formPanel.add(tipoCombo, gbc);
+            gbc.gridx = 2; gbc.gridy = 2; formPanel.add(new JLabel("Valor (R$):"), gbc);
+            gbc.gridx = 3; gbc.gridy = 2; formPanel.add(valorField, gbc);
+            gbc.gridx = 0; gbc.gridy = 3; formPanel.add(new JLabel("Método:"), gbc);
+            gbc.gridx = 1; gbc.gridy = 3; formPanel.add(metodoCombo, gbc);
+
+            JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+            JButton btnNovo = new JButton("Novo");
+            JButton btnSalvar = new JButton("Salvar");
+            JButton btnExcluir = new JButton("Excluir");
+            buttonPanel.add(btnNovo); buttonPanel.add(btnSalvar); buttonPanel.add(btnExcluir);
+            gbc.gridx = 0; gbc.gridy = 4; gbc.gridwidth = 4; gbc.anchor = GridBagConstraints.EAST; formPanel.add(buttonPanel, gbc);
+
+            table.getSelectionModel().addListSelectionListener(e -> {
+                int row = table.getSelectedRow();
+                if (row != -1) {
+                    idField.setText(table.getValueAt(row, 0).toString());
+                    try {
+                        Date data = (Date) table.getValueAt(row, 1);
+                        dataField.setText(new SimpleDateFormat("dd/MM/yyyy").format(data));
+                    } catch (Exception ex) { dataField.setText(""); }
+                    descField.setText(table.getValueAt(row, 2).toString());
+                    tipoCombo.setSelectedItem(table.getValueAt(row, 3).toString());
+                    valorField.setText(table.getValueAt(row, 4).toString());
+                    metodoCombo.setSelectedItem(table.getValueAt(row, 5).toString());
+                }
+            });
+
+            btnNovo.addActionListener(e -> {
+                idField.setText(""); dataField.setText(new SimpleDateFormat("dd/MM/yyyy").format(new Date())); descField.setText(""); valorField.setText("");
+                table.clearSelection(); descField.requestFocus();
+            });
+
+            btnSalvar.addActionListener(e -> {
+                try {
+                    Date data = new SimpleDateFormat("dd/MM/yyyy").parse(dataField.getText());
+                    BigDecimal valor = new BigDecimal(valorField.getText().replace(",", "."));
+                    if (DatabaseManager.salvarTransacao(idField.getText(), data, descField.getText(), (String) tipoCombo.getSelectedItem(), valor, (String) metodoCombo.getSelectedItem())) {
+                        atualizarTabelaFluxoCaixa();
+                        btnNovo.doClick();
+                        JOptionPane.showMessageDialog(this, "Transação salva com sucesso!");
+                    }
+                } catch (ParseException ex) {
+                    JOptionPane.showMessageDialog(this, "Formato de data inválido. Use dd/MM/yyyy.", "Erro de Formato", JOptionPane.ERROR_MESSAGE);
+                } catch (NumberFormatException ex) {
+                    JOptionPane.showMessageDialog(this, "Valor numérico inválido.", "Erro de Formato", JOptionPane.ERROR_MESSAGE);
+                }
+            });
+
+            btnExcluir.addActionListener(e -> {
+                int row = table.getSelectedRow();
+                if (row != -1 && JOptionPane.showConfirmDialog(this, "Confirma a exclusão desta transação?", "Excluir", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+                    int id = (int) table.getValueAt(row, 0);
+                    if (DatabaseManager.excluirTransacao(id)) {
+                        atualizarTabelaFluxoCaixa();
+                        btnNovo.doClick();
+                        JOptionPane.showMessageDialog(this, "Transação excluída com sucesso!");
+                    }
+                }
+            });
+
+            return formPanel;
+        }
+        
+        private void carregarCombosAgendamento() {
+            if (comboClientesAgendamento == null) {
+                comboClientesAgendamento = new JComboBox<>();
+            }
+            comboClientesAgendamento.removeAllItems();
+            DatabaseManager.getClientes().forEach(c -> comboClientesAgendamento.addItem(new ItemComboBox((int)c.get(0), (String)c.get(1))));
+        }
+
+        private void atualizarTabelaAgendamentos() {
+            tableModelAgendamentos.setRowCount(0);
+            DatabaseManager.getAgendamentos().forEach(tableModelAgendamentos::addRow);
+        }
+        
+        private void atualizarTabelaClientes() {
+            tableModelClientes.setRowCount(0);
+            DatabaseManager.getClientes().forEach(tableModelClientes::addRow);
+        }
+        
+        private void atualizarTabelaEstoque() {
+            tableModelEstoque.setRowCount(0);
+            DatabaseManager.getEstoque().forEach(tableModelEstoque::addRow);
+        }
+        
+        private void atualizarTabelaUtilizadores() {
+            tableModelUtilizadores.setRowCount(0);
+            DatabaseManager.getUtilizadores().forEach(tableModelUtilizadores::addRow);
+        }
+
+        private void atualizarTabelaFluxoCaixa() {
+            Date dataInicio, dataFim;
+            try {
+                dataInicio = new SimpleDateFormat("dd/MM/yyyy").parse(dataFiltroInicio.getText());
+                dataFim = new SimpleDateFormat("dd/MM/yyyy").parse(dataFiltroFim.getText());
+            } catch(ParseException e) {
+                tableModelFluxoCaixa.setRowCount(0);
+                atualizarResumoFinanceiro(null, null); 
+                JOptionPane.showMessageDialog(this, "Formato de data inválido. Use dd/MM/yyyy.", "Erro de Filtro", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            tableModelFluxoCaixa.setRowCount(0);
+            DatabaseManager.getFluxoCaixa(dataInicio, dataFim).forEach(tableModelFluxoCaixa::addRow);
+            atualizarResumoFinanceiro(dataInicio, dataFim);
+        }
+
+        private void atualizarResumoFinanceiro(Date dataInicio, Date dataFim) {
+            if (lblReceitas == null) return;
+            
+            BigDecimal receitas = BigDecimal.ZERO;
+            BigDecimal despesas = BigDecimal.ZERO;
+
+            if (dataInicio != null && dataFim != null) {
+                BigDecimal[] resumo = DatabaseManager.getResumoFinanceiro(dataInicio, dataFim);
+                receitas = resumo[0] != null ? resumo[0] : BigDecimal.ZERO;
+                despesas = resumo[1] != null ? resumo[1] : BigDecimal.ZERO;
+            }
+
+            BigDecimal saldo = receitas.subtract(despesas);
+            lblReceitas.setText(String.format("Receitas: R$ %.2f", receitas));
+            lblDespesas.setText(String.format("Despesas: R$ %.2f", despesas));
+            lblSaldo.setText(String.format("Saldo: R$ %.2f", saldo));
+            lblSaldo.setForeground(saldo.compareTo(BigDecimal.ZERO) >= 0 ? new Color(0, 128, 0) : Color.RED);
+        }
+        
+        private void handleException(Exception e, String message) {
+            e.printStackTrace();
+            JOptionPane.showMessageDialog(this, message, "Erro", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+    
+    // Classe auxiliar para JComboBox
+    static class ItemComboBox {
+        private final int id;
+        private final String descricao;
+        public ItemComboBox(int id, String descricao) { this.id = id; this.descricao = descricao; }
+        public int getId() { return id; }
+        @Override public String toString() { return descricao; }
+    }
+
+    public static void main(String[] args) {
+        try {
+            for (UIManager.LookAndFeelInfo info : UIManager.getInstalledLookAndFeels()) {
+                if ("Nimbus".equals(info.getName())) {
+                    UIManager.setLookAndFeel(info.getClassName());
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            try {
+                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            } catch (Exception ex) {
+                ex.printStackTrace();
+            }
+        }
+        SwingUtilities.invokeLater(LoginFrame::new);
+    }
+}
+
